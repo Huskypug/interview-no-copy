@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Code Interview — No-copy Canvas Editor (single file)</title>
+  <style>
+    html,body{height:100%;margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial}
+    .app{display:flex;flex-direction:column;height:100vh}
+    .toolbar{display:flex;gap:8px;padding:10px;background:#0f172a;color:white;align-items:center}
+    .toolbar button{background:#1f2937;border:1px solid #374151;padding:6px 10px;border-radius:6px;color:#fff}
+    .main{flex:1;display:flex;overflow:hidden}
+    #editor{flex:1;display:block;width:100%;height:100%;background:#0b1220}
+    #status{padding:8px;font-size:13px;background:#071028;color:#9aa6c0}
+
+    /* Prevent normal text selection in the page */
+    *{ -webkit-user-select:none; -moz-user-select:none; -ms-user-select:none; user-select:none }
+
+    /* Hidden input used to capture IME / paste cleanly */
+    #hiddenInput{position:absolute;left:-9999px;top:0;opacity:0}
+
+    .notice{margin-left:12px;color:#9aa6c0;font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="toolbar">
+      <button id="runBtn">Run (sandboxed)</button>
+      <button id="toggleLineWrap">Toggle Wrap</button>
+      <div class="notice">Copy is blocked, right-click disabled. (Not foolproof)</div>
+    </div>
+
+    <div class="main">
+      <canvas id="editor"></canvas>
+    </div>
+    <div id="status">Click the canvas to focus. Use keyboard to type. Ctrl/Cmd+C is intercepted.</div>
+
+    <!-- Hidden input to accept IME, paste etc. -->
+    <textarea id="hiddenInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+
+    <!-- Sandboxed runner iframe for JS only -->
+    <iframe id="sandbox" style="width:0;height:0;border:0" sandbox="allow-scripts"></iframe>
+  </div>
+
+  <script>
+    // Simple canvas-based code editor that prevents normal selecting/copying.
+    // IMPORTANT: This raises the bar but cannot completely prevent someone determined to copy
+    // (screenshots, developer tools, or physically retyping still possible).
+
+    const canvas = document.getElementById('editor');
+    const ctx = canvas.getContext('2d');
+    const hidden = document.getElementById('hiddenInput');
+    const status = document.getElementById('status');
+    const runBtn = document.getElementById('runBtn');
+    const sandbox = document.getElementById('sandbox');
+    const toggleWrapBtn = document.getElementById('toggleLineWrap');
+
+    // state
+    let lines = ["// Welcome — typing is allowed, but copying is blocked.", "// This is a canvas-rendered editor."];
+    let caret = {r: lines.length-1, c: lines[lines.length-1].length};
+    let showCaret = true;
+    let lineHeight = 20;
+    let gutterWidth = 56;
+    let fontSize = 14;
+    let wrap = false;
+
+    function fitCanvas(){
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(canvas.clientWidth * dpr);
+      canvas.height = Math.floor(canvas.clientHeight * dpr);
+      ctx.scale(dpr,dpr);
+      ctx.font = `${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", "Courier New", monospace`;
+      render();
+    }
+
+    // Very simple renderer
+    function render(){
+      // clear
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      // background
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0,0,canvas.clientWidth,canvas.clientHeight);
+
+      ctx.textBaseline = 'top';
+      ctx.font = `${fontSize}px ui-monospace, monospace`;
+
+      // draw lines
+      const visibleLines = Math.floor(canvas.clientHeight / lineHeight);
+      for(let i=0;i<lines.length;i++){
+        const y = i*lineHeight;
+        // gutter
+        ctx.fillStyle = '#071428';
+        ctx.fillRect(0,y,gutterWidth,lineHeight);
+        ctx.fillStyle = '#6b7280';
+        ctx.fillText(String(i+1).padStart(3,' '), 6, y+3);
+
+        // code
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText(lines[i], gutterWidth+8, y+3);
+      }
+
+      // caret
+      const caretX = gutterWidth + 8 + ctx.measureText(lines[caret.r].slice(0, caret.c)).width;
+      const caretY = caret.r * lineHeight + 4;
+      if(showCaret){
+        ctx.fillStyle = '#93c5fd';
+        ctx.fillRect(caretX, caretY, 1.8, fontSize+2);
+      }
+    }
+
+    // blinking caret
+    setInterval(()=>{ showCaret = !showCaret; render() }, 500);
+
+    // input handling via the hidden textarea — supports IME and paste
+    hidden.addEventListener('input', (e)=>{
+      const v = hidden.value;
+      if(!v) return;
+      insertTextAtCaret(v);
+      hidden.value = '';
+    });
+
+    hidden.addEventListener('paste', (e)=>{
+      e.stopPropagation();
+      e.preventDefault();
+      const txt = (e.clipboardData || window.clipboardData).getData('text');
+      if(txt) insertTextAtCaret(txt);
+    });
+
+    function insertTextAtCaret(text){
+      const cur = lines[caret.r];
+      const before = cur.slice(0, caret.c);
+      const after = cur.slice(caret.c);
+      const parts = text.replace(/\r\n/g,'\n').split('\n');
+      if(parts.length===1){
+        lines[caret.r] = before + parts[0] + after;
+        caret.c = before.length + parts[0].length;
+      } else {
+        lines[caret.r] = before + parts[0];
+        const middle = parts.slice(1,-1);
+        const tail = parts[parts.length-1];
+        const newLines = [ ...middle.map(s=>s), tail + after ];
+        lines.splice(caret.r+1, 0, ...newLines);
+        caret.r = caret.r + parts.length - 1;
+        caret.c = newLines[newLines.length-1].length - after.length;
+      }
+      render();
+    }
+
+    // key handling for arrows, backspace, enter, etc.
+    window.addEventListener('keydown', (e)=>{
+      // intercept common copy keys
+      if((e.ctrlKey||e.metaKey) && (e.key==='c' || e.key==='C' || e.key==='x' || e.key==='X')){
+        e.preventDefault();
+        showToast('Copy/Cut disabled in this session');
+        return;
+      }
+
+      // block select all copying too
+      if((e.ctrlKey||e.metaKey) && e.key==='a'){
+        e.preventDefault();
+        showToast('Select All disabled');
+        return;
+      }
+
+      // simple editor navigation
+      if(e.key === 'ArrowLeft'){ e.preventDefault(); moveLeft(); }
+      else if(e.key === 'ArrowRight'){ e.preventDefault(); moveRight(); }
+      else if(e.key === 'ArrowUp'){ e.preventDefault(); moveUp(); }
+      else if(e.key === 'ArrowDown'){ e.preventDefault(); moveDown(); }
+      else if(e.key === 'Backspace'){ e.preventDefault(); handleBackspace(); }
+      else if(e.key === 'Enter'){ e.preventDefault(); handleEnter(); }
+      else if(e.key === 'Tab'){ e.preventDefault(); insertTextAtCaret('  '); }
+      else if(e.key.length === 1 && !e.ctrlKey && !e.metaKey){
+        // printable key: delegate to hidden input for IME correctness
+        hidden.focus();
+      }
+    });
+
+    function moveLeft(){ if(caret.c>0) caret.c--; else if(caret.r>0){ caret.r--; caret.c = lines[caret.r].length } render(); }
+    function moveRight(){ if(caret.c < lines[caret.r].length) caret.c++; else if(caret.r < lines.length-1){ caret.r++; caret.c = 0 } render(); }
+    function moveUp(){ if(caret.r>0){ caret.r--; caret.c = Math.min(caret.c, lines[caret.r].length); } render(); }
+    function moveDown(){ if(caret.r < lines.length-1){ caret.r++; caret.c = Math.min(caret.c, lines[caret.r].length); } render(); }
+
+    function handleBackspace(){
+      if(caret.c>0){
+        const cur = lines[caret.r];
+        lines[caret.r] = cur.slice(0, caret.c-1) + cur.slice(caret.c);
+        caret.c--;
+      } else if(caret.r>0){
+        const prev = lines[caret.r-1];
+        const cur = lines[caret.r];
+        const newPos = prev.length;
+        lines[caret.r-1] = prev + cur;
+        lines.splice(caret.r,1);
+        caret.r--;
+        caret.c = newPos;
+      }
+      render();
+    }
+
+    function handleEnter(){
+      const cur = lines[caret.r];
+      const before = cur.slice(0, caret.c);
+      const after = cur.slice(caret.c);
+      lines[caret.r] = before;
+      lines.splice(caret.r+1,0,after);
+      caret.r++;
+      caret.c = 0;
+      render();
+    }
+
+    // click to focus and set caret roughly
+    canvas.addEventListener('mousedown', (e)=>{
+      e.preventDefault();
+      // rough calculation: compute line by y
+      const rect = canvas.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      const x = e.clientX - rect.left;
+      const row = Math.floor(y/lineHeight);
+      caret.r = Math.max(0, Math.min(lines.length-1, row));
+      // compute col by measuring text width
+      const relx = x - gutterWidth - 8;
+      let col = 0; let acc=0;
+      for(let i=0;i<=lines[caret.r].length;i++){
+        const w = ctx.measureText(lines[caret.r].slice(0,i)).width;
+        if(w > relx){ col = Math.max(0,i-1); break; }
+        col = i;
+      }
+      caret.c = col;
+      hidden.focus();
+      render();
+    });
+
+    // block copy from document-level and context menu
+    document.addEventListener('copy', (e)=>{ e.preventDefault(); showToast('Copy disabled'); });
+    document.addEventListener('cut', (e)=>{ e.preventDefault(); showToast('Cut disabled'); });
+    document.addEventListener('contextmenu', (e)=>{ e.preventDefault(); showToast('Right-click disabled'); });
+
+    // toolbar actions
+    runBtn.addEventListener('click', ()=>{
+      const code = lines.join('\n');
+      // VERY important: sandbox iframe to avoid leaking host
+      sandbox.srcdoc = `<!doctype html><meta charset=\"utf-8\"><body><script>try{\n${code}\n}catch(e){console.error(e);document.body.innerText = e.toString();}\n<\/script></body>`;
+      showToast('Code written into sandboxed iframe');
+    });
+
+    toggleWrapBtn.addEventListener('click', ()=>{ wrap = !wrap; showToast('Wrap: ' + (wrap? 'on':'off')); });
+
+    function showToast(msg){
+      status.innerText = msg;
+      setTimeout(()=>{ status.innerText = 'Click the canvas to focus. Use keyboard to type.' }, 3000);
+    }
+
+    // fit canvas on resize
+    window.addEventListener('resize', fitCanvas);
+    window.addEventListener('load', ()=>{
+      // style the canvas to occupy remaining area
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      fitCanvas();
+    });
+
+    // final note: don't allow inspector shortcuts (best-effort):
+    window.addEventListener('keydown', (e)=>{
+      if((e.ctrlKey||e.metaKey) && e.shiftKey && (e.key==='I' || e.key==='i' || e.key==='J' || e.key==='j' || e.key==='C' || e.key==='c')){
+        e.preventDefault(); showToast('Devtools shortcuts disabled (best-effort)');
+      }
+    });
+
+  </script>
+</body>
+</html>
